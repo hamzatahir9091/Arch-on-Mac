@@ -1,10 +1,15 @@
+
 #!/usr/bin/env bash
 
 # MacBook CS8409 Audio Driver Setup
 # Target: Arch Linux
 # Hardware: MacBookPro14,1 / Cirrus Logic CS8409
 #
-# Installs audio dependencies, firmware and the CS8409 driver using DKMS.
+# Installs audio dependencies and the CS8409 driver using DKMS.
+# Driver source: hamzatahir9091/snd_hda_macbookpro
+#
+# DKMS source is kept permanently under /usr/local/src.
+# No external firmware files are downloaded.
 
 set -Eeuo pipefail
 
@@ -12,18 +17,13 @@ set -Eeuo pipefail
 # Configuration
 # -----------------------------
 
-DRIVER_REPO="https://github.com/davidjo/snd_hda_macbookpro.git"
-FIRMWARE_BASE="https://github.com/leifliddy/macbook12-audio-driver/raw/master/firmware"
+DRIVER_REPO="https://github.com/hamzatahir9091/snd_hda_macbookpro.git"
 
-FIRMWARE_DIR="/usr/lib/firmware/cirrus"
 DRIVER_NAME="snd_hda_macbookpro"
 DRIVER_VERSION="0.1"
 
-FIRMWARE_FILES=(
-    "cs8409-apple-141.bin"
-    "cs8409-apple-142.bin"
-    "cs8409-apple-143.bin"
-)
+DRIVER_SOURCE="/usr/local/src/snd_hda_macbookpro"
+DKMS_SOURCE="/usr/src/${DRIVER_NAME}-${DRIVER_VERSION}"
 
 DEPENDENCIES=(
     pipewire
@@ -46,23 +46,31 @@ DEPENDENCIES=(
 # -----------------------------
 
 info() {
-    echo -e "\n[INFO] $*"
+    printf '\n[INFO] %s\n' "$*"
 }
 
 success() {
-    echo -e "\n[OK] $*"
+    printf '\n[OK] %s\n' "$*"
 }
 
 warn() {
-    echo -e "\n[WARN] $*" >&2
+    printf '\n[WARN] %s\n' "$*" >&2
 }
 
 error() {
-    echo -e "\n[ERROR] $*" >&2
+    printf '\n[ERROR] %s\n' "$*" >&2
     exit 1
 }
 
-trap 'error "Failed at line $LINENO. Check the output above."' ERR
+on_error() {
+    local status=$?
+    printf '\n[ERROR] Command failed at line %s.\n' "$1" >&2
+    printf '[ERROR] Exit status: %s\n' "$status" >&2
+    printf '[ERROR] Command: %s\n' "$2" >&2
+    exit "$status"
+}
+
+trap 'on_error "$LINENO" "$BASH_COMMAND"' ERR
 
 # -----------------------------
 # Root check
@@ -70,60 +78,63 @@ trap 'error "Failed at line $LINENO. Check the output above."' ERR
 
 if [[ $EUID -ne 0 ]]; then
     info "Requesting administrator privileges..."
-    exec sudo -E bash "$0" "$@"
+
+    SCRIPT_PATH="$(readlink -f "$0")"
+
+    exec sudo -E bash "$SCRIPT_PATH" "$@"
 fi
 
 # -----------------------------
 # System check
 # -----------------------------
 
-[[ -f /etc/arch-release ]] || error "This script is intended for Arch Linux."
+info "Checking system requirements..."
 
-command -v pacman >/dev/null || error "pacman not found."
-command -v mktemp >/dev/null || error "mktemp not found."
+[[ -f /etc/arch-release ]] \
+    || error "This script is intended for Arch Linux."
+
+command -v pacman >/dev/null \
+    || error "pacman not found."
+
+command -v git >/dev/null \
+    || error "Git not found."
 
 KERNEL="$(uname -r)"
 
 info "Detected kernel: $KERNEL"
+info "Target hardware: MacBookPro14,1 / CS8409"
 
 # -----------------------------
 # Kernel header detection
 # -----------------------------
 
-HEADER_PACKAGE=""
+info "Detecting matching kernel headers..."
 
-if [[ -e "/usr/lib/modules/$KERNEL/build/Makefile" ]]; then
-    success "Matching kernel headers already available."
-else
-    info "Matching kernel headers not found."
+MODULE_DIR="/usr/lib/modules/$KERNEL"
+PKGBASE_FILE="$MODULE_DIR/pkgbase"
 
-    # Find the package owning the running kernel.
-    for pkg in linux linux-lts linux-zen linux-hardened; do
-        if pacman -Q "$pkg" >/dev/null 2>&1; then
-            HEADER_PACKAGE="${pkg}-headers"
-            break
-        fi
-    done
+[[ -d "$MODULE_DIR" ]] \
+    || error "Kernel module directory not found: $MODULE_DIR"
 
-    if [[ -z "$HEADER_PACKAGE" ]]; then
-        error "Could not identify your kernel package.
-Install the appropriate headers for kernel: $KERNEL
-For custom kernels, install their matching headers manually."
-    fi
+[[ -f "$PKGBASE_FILE" ]] \
+    || error "Cannot identify the package owning kernel $KERNEL.
 
-    info "Required headers: $HEADER_PACKAGE"
-fi
+This may be a custom kernel.
+Install its matching headers manually."
+
+KERNEL_PACKAGE="$(<"$PKGBASE_FILE")"
+HEADER_PACKAGE="${KERNEL_PACKAGE}-headers"
+
+info "Kernel package: $KERNEL_PACKAGE"
+info "Required headers: $HEADER_PACKAGE"
 
 # -----------------------------
 # Dependency installation
 # -----------------------------
 
-PACKAGES=("${DEPENDENCIES[@]}")
+info "Checking required packages..."
 
-if [[ -n "$HEADER_PACKAGE" ]]; then
-    PACKAGES+=("$HEADER_PACKAGE")
-fi
-
+PACKAGES=("${DEPENDENCIES[@]}" "$HEADER_PACKAGE")
 MISSING=()
 
 for pkg in "${PACKAGES[@]}"; do
@@ -133,142 +144,268 @@ for pkg in "${PACKAGES[@]}"; do
 done
 
 if ((${#MISSING[@]})); then
-    info "Installing missing packages:"
+
+    info "The following packages are missing:"
+
     printf '  - %s\n' "${MISSING[@]}"
 
+    info "Installing missing dependencies..."
+
     pacman -S --needed --noconfirm "${MISSING[@]}"
+
+    success "Dependencies installed."
+
 else
     success "All required packages are already installed."
 fi
 
-# Verify headers after installation.
-if [[ ! -e "/usr/lib/modules/$KERNEL/build/Makefile" ]]; then
-    error "Headers for the running kernel are still unavailable.
+# -----------------------------
+# Verify kernel headers
+# -----------------------------
 
-Your installed kernel and repository kernel may be different.
-Reboot into the installed kernel, then run this script again."
+info "Verifying kernel headers..."
+
+if [[ ! -f "$MODULE_DIR/build/Makefile" ]]; then
+    error "Matching headers are unavailable for kernel $KERNEL.
+
+Expected:
+$MODULE_DIR/build/Makefile
+
+Your running kernel and installed kernel packages may not match.
+
+Reboot into the installed kernel and run this script again."
 fi
 
+success "Matching kernel headers are available."
+
 # -----------------------------
-# Firmware installation
+# Prepare permanent source directory
 # -----------------------------
 
-info "Checking Cirrus firmware..."
+info "Preparing permanent driver source directory..."
 
-install -d -m 755 "$FIRMWARE_DIR"
+install -d -m 755 "$(dirname "$DRIVER_SOURCE")"
 
-for firmware in "${FIRMWARE_FILES[@]}"; do
-    destination="$FIRMWARE_DIR/$firmware"
+if [[ -d "$DRIVER_SOURCE/.git" ]]; then
 
-    if [[ -s "$destination" ]]; then
-        success "$firmware already exists. Skipping."
-        continue
+    info "Existing driver repository found."
+
+    cd "$DRIVER_SOURCE"
+
+    CURRENT_REPO="$(git remote get-url origin)"
+
+    if [[ "$CURRENT_REPO" != "$DRIVER_REPO" ]]; then
+        error "The existing source directory belongs to another repository.
+
+Expected: $DRIVER_REPO
+Found:    $CURRENT_REPO
+
+Move or back up the existing directory before continuing."
     fi
 
-    info "Downloading $firmware..."
+    if [[ -n "$(git status --porcelain)" ]]; then
+        error "The driver repository contains local modifications.
 
-    temporary_file="$(mktemp)"
-
-    if curl --fail --location --silent --show-error \
-        "$FIRMWARE_BASE/$firmware" \
-        -o "$temporary_file"; then
-
-        if [[ ! -s "$temporary_file" ]]; then
-            rm -f "$temporary_file"
-            error "Downloaded firmware is empty: $firmware"
-        fi
-
-        install -m 644 "$temporary_file" "$destination"
-        rm -f "$temporary_file"
-
-        success "$firmware installed."
-    else
-        rm -f "$temporary_file"
-        error "Failed to download $firmware"
+Commit or back up your changes before updating it."
     fi
-done
+
+    info "Fetching updates from your GitHub fork..."
+
+    git fetch --prune origin
+
+    git pull --ff-only origin "$(git branch --show-current)"
+
+    success "Driver source updated."
+
+else
+
+    if [[ -e "$DRIVER_SOURCE" ]]; then
+        error "The driver source path exists but is not a Git repository:
+
+$DRIVER_SOURCE
+
+Move or back up that directory before continuing."
+    fi
+
+    info "Cloning your driver repository..."
+
+    git clone "$DRIVER_REPO" "$DRIVER_SOURCE"
+
+    success "Driver repository cloned."
+fi
+
+cd "$DRIVER_SOURCE"
 
 # -----------------------------
-# Temporary workspace
+# Verify driver files
 # -----------------------------
 
-WORK_DIR="$(mktemp -d /tmp/macbook-audio.XXXXXX)"
+info "Checking required driver files..."
 
-cleanup() {
-    if [[ -n "${WORK_DIR:-}" && -d "$WORK_DIR" ]]; then
-        rm -rf -- "$WORK_DIR"
+[[ -f install.cirrus.driver.sh ]] \
+    || error "Driver installer not found."
+
+[[ -f dkms.sh ]] \
+    || error "DKMS installer not found."
+
+[[ -f dkms.conf ]] \
+    || error "DKMS configuration not found."
+
+success "Driver and DKMS files are present."
+
+# -----------------------------
+# Prepare DKMS source link
+# -----------------------------
+
+info "Preparing DKMS source link..."
+
+if [[ -L "$DKMS_SOURCE" ]]; then
+
+    EXISTING_TARGET="$(readlink -f "$DKMS_SOURCE" || true)"
+
+    if [[ "$EXISTING_TARGET" != "$DRIVER_SOURCE" ]]; then
+        warn "Existing DKMS source link points elsewhere."
+        info "Replacing the incorrect symbolic link..."
+
+        rm "$DKMS_SOURCE"
     fi
-}
 
-trap cleanup EXIT
+elif [[ -e "$DKMS_SOURCE" ]]; then
+
+    error "A real directory already exists at:
+
+$DKMS_SOURCE
+
+Expected a symbolic link to:
+$DRIVER_SOURCE
+
+Inspect it before continuing."
+
+fi
+
+if [[ ! -e "$DKMS_SOURCE" ]]; then
+    ln -s "$DRIVER_SOURCE" "$DKMS_SOURCE"
+fi
+
+success "DKMS source link is ready."
 
 # -----------------------------
 # Existing DKMS cleanup
 # -----------------------------
 
-info "Checking existing DKMS driver..."
+info "Checking existing DKMS registration..."
 
 if dkms status -m "$DRIVER_NAME" -v "$DRIVER_VERSION" 2>/dev/null \
     | grep -q .; then
 
-    info "Existing DKMS version found. Removing old registration..."
+    info "Existing DKMS registration found."
+
+    info "Removing the previous registration before reinstalling..."
 
     dkms remove \
         -m "$DRIVER_NAME" \
         -v "$DRIVER_VERSION" \
         --all
+
+    success "Previous DKMS registration removed."
+
 else
     success "No previous DKMS registration found."
 fi
 
 # -----------------------------
-# Clone driver
-# -----------------------------
-
-info "Downloading a fresh driver source..."
-
-git clone --depth 1 "$DRIVER_REPO" "$WORK_DIR/$DRIVER_NAME"
-
-cd "$WORK_DIR/$DRIVER_NAME"
-
-[[ -f install.cirrus.driver.sh ]] \
-    || error "Driver installer not found in repository."
-
-# -----------------------------
 # Install driver using DKMS
 # -----------------------------
 
-info "Installing Cirrus CS8409 driver through DKMS..."
+info "Starting David Jo's CS8409 DKMS installer..."
 
-bash ./install.cirrus.driver.sh -i
+info "Using your fork:"
+info "$DRIVER_REPO"
 
-success "Driver installation completed."
+info "Using persistent source:"
+info "$DRIVER_SOURCE"
+
+bash ./install.cirrus.driver.sh --install
+
+success "Driver installation command completed."
 
 # -----------------------------
-# Final checks
+# Verify DKMS registration
 # -----------------------------
 
 info "Checking DKMS status..."
 
 dkms status
 
-info "Checking firmware files..."
+if ! dkms status -m "$DRIVER_NAME" -v "$DRIVER_VERSION" 2>/dev/null \
+    | grep -q .; then
 
-ls -lh "$FIRMWARE_DIR"/cs8409-apple-*
+    error "The driver does not appear in DKMS status."
+fi
+
+success "DKMS registration found."
+
+# -----------------------------
+# Verify installed kernel module
+# -----------------------------
+
+info "Checking compiled CS8409 module..."
+
+if ! modinfo -k "$KERNEL" snd-hda-codec-cs8409 >/dev/null 2>&1; then
+    error "The CS8409 module could not be found for kernel $KERNEL."
+fi
+
+modinfo -k "$KERNEL" snd-hda-codec-cs8409 \
+    | grep -E '^(filename|version|description):'
+
+success "CS8409 kernel module verified."
+
+# -----------------------------
+# Rebuild initramfs
+# -----------------------------
+
+if command -v mkinitcpio >/dev/null 2>&1; then
+
+    info "Rebuilding initramfs..."
+
+    mkinitcpio -P
+
+    success "Initramfs rebuilt."
+
+else
+    warn "mkinitcpio was not found. Skipping initramfs rebuild."
+fi
 
 # -----------------------------
 # Finished
 # -----------------------------
 
-success "MacBook audio setup completed!"
+success "MacBook CS8409 audio setup completed!"
 
 echo
-echo "Next steps:"
-echo "1. Reboot your MacBook."
-echo "2. Open pavucontrol."
-echo "3. Check your audio output devices."
+echo "=========================================="
+echo "              NEXT STEPS"
+echo "=========================================="
+
 echo
-echo "After reboot, verify with:"
-echo "  lspci -nnk | grep -A3 -i audio"
-echo "  dkms status"
-echo "  pactl info"
+echo "1. Reboot your MacBook."
+echo
+echo "2. Check DKMS:"
+echo "   dkms status"
+echo
+echo "3. Check the loaded audio module:"
+echo "   lsmod | grep snd_hda_codec_cs8409"
+echo
+echo "4. Check audio devices:"
+echo "   wpctl status"
+echo
+echo "5. Open the audio control panel:"
+echo "   pavucontrol"
+echo
+echo "Driver source:"
+echo "   $DRIVER_SOURCE"
+echo
+echo "DKMS source:"
+echo "   $DKMS_SOURCE"
+echo
+echo "=========================================="
