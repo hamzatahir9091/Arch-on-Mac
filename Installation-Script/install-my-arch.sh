@@ -37,7 +37,6 @@ run_step() {
     read -r -p "${BOLD}Press Enter to execute (Ctrl+C to cancel)...${RESET}" _
 
     if "$@"; then
-        printf '\n%b✔ SUCCESS%b  %s\n' "$GREEN" "$RESET" "$description"
         if [[ -n "$result_command" ]]; then
             printf '%bRESULT%b\n' "$CYAN" "$RESET"
             if ! eval "$result_command"; then
@@ -45,6 +44,7 @@ run_step() {
                 exit 1
             fi
         fi
+        printf '\n%b✔ SUCCESS%b  %s\n' "$GREEN" "$RESET" "$description"
         printf '\n%b──────────────────────────────────────────────────────────────%b\n' "$DIM" "$RESET"
     else
         local status=$?
@@ -133,7 +133,6 @@ run_step() {
     read -r -p "${BOLD}Press Enter to execute (Ctrl+C to cancel)...${RESET}" _
 
     if "$@"; then
-        printf '\n%b✔ SUCCESS%b  %s\n' "$GREEN" "$RESET" "$description"
         if [[ -n "$result_command" ]]; then
             printf '%bRESULT%b\n' "$CYAN" "$RESET"
             if ! eval "$result_command"; then
@@ -141,6 +140,7 @@ run_step() {
                 exit 1
             fi
         fi
+        printf '\n%b✔ SUCCESS%b  %s\n' "$GREEN" "$RESET" "$description"
         printf '\n%b──────────────────────────────────────────────────────────────%b\n' "$DIM" "$RESET"
     else
         local status=$?
@@ -258,9 +258,8 @@ run_step 'Enable sudo access for wheel group' \
         '\'' "$file" > "$tmp"
         chmod 440 "$tmp"
         visudo -c -f "$tmp"
-        cat "$tmp" > "$file"
-        chmod 440 "$file"
-        rm -f "$tmp"
+        chown root:root "$tmp"
+        mv "$tmp" "$file"
         visudo -c
     '
 
