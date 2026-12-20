@@ -274,7 +274,7 @@ chmod 700 "$MNT/root/.archmac-chroot-steps.sh"
 
 run_step 'Run configuration steps inside chroot' \
     'arch-chroot /mnt /usr/bin/env INSTALL_HOSTNAME=... INSTALL_USERNAME=... /bin/bash /root/.archmac-chroot-steps.sh' \
-    'The chroot helper completed successfully.' \
+    "printf '%s\\n' 'Chroot helper exited successfully.'" \
     arch-chroot "$MNT" /usr/bin/env \
         INSTALL_HOSTNAME="$HOSTNAME" INSTALL_USERNAME="$USERNAME" \
         /bin/bash /root/.archmac-chroot-steps.sh
