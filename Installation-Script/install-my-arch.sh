@@ -286,8 +286,8 @@ run_step 'Remove temporary chroot helper' \
 
 run_step 'Unmount installation' \
     'umount -R /mnt' \
-    '! findmnt -R /mnt (no mounted filesystems should remain)' \
-    bash -c 'umount -R /mnt && ! findmnt -rn -R /mnt'
+    'if findmnt -rn -R /mnt; then printf "ERROR: mounts remain under /mnt\\n" >&2; exit 1; else printf "No mounted filesystems remain under /mnt.\\n"; fi' \
+    umount -R "$MNT"
 
 printf '\n%b%sINSTALLATION COMMANDS COMPLETED%s%b\n' "$BOLD" "$GREEN" "$RESET" "$RESET"
 printf '%bINFO%b Review the output. You can now reboot manually.\n' "$BLUE" "$RESET"
